@@ -1,0 +1,28 @@
+var n;
+var total;
+var calls;
+
+fun tick(x) {
+  calls++;
+  return x;
+}
+
+fun clamp(x, low, high) {
+  var r = x;
+  if x <= low { r = low; }
+  if x >= high { r = high; }
+  return r;
+}
+
+main {
+  for (n = 1; n <= 10; n++) {
+    if n / 2 * 2 == n && !(n == 6) {
+      total += n;
+    }
+  }
+  total *= 2;
+  total -= clamp(-5, 0, 3) + clamp(7, 0, 3);
+  if tick(2) || tick(0) { total--; }
+  total /= 4;
+  return total * 10 + calls;
+}

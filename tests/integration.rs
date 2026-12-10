@@ -1,4 +1,4 @@
-use cic::{codegen, frontend::parser, semantic, toolchain};
+use cic::{codegen, desugar, frontend::parser, semantic, toolchain};
 use std::{
     fs,
     process::{self, Command},
@@ -6,8 +6,9 @@ use std::{
 
 fn compile_and_run(name: &str, program: &str) -> String {
     let dir = std::env::temp_dir().join(format!("cic-{name}-{}", process::id()));
-    let program = parser::parse(program).expect("test program to be valid");
+    let mut program = parser::parse(program).expect("test program to be valid");
     let symbols = semantic::analyse(&program).expect("test program to declare its variables");
+    desugar::rewrite(&mut program);
     let asm = codegen::generate(&program, &symbols);
 
     let output = Command::new(toolchain::link(&asm, &dir)).output().expect("program to run");
@@ -136,6 +137,8 @@ fn fixtures_evaluate_and_run_to_their_value() {
         ("fib.ci", "89"),
         ("abs.ci", "8"),
         ("calls.ci", "168"),
+        ("if_without_else.ci", "2"),
+        ("extensions.ci", "112"),
     ];
 
     for (fixture, expected) in fixtures {
@@ -269,6 +272,10 @@ fn semantic_errors_fail() {
         ),
         ("arity.ci", "semantic error at 51: `add` takes 2 argument(s) but 1 were given\n"),
         ("not_a_function.ci", "semantic error at 28: `f` is a variable, not a function\n"),
+        (
+            "undeclared_compound.ci",
+            "semantic error at 9: use of undeclared variable `y`\n",
+        ),
     ];
 
     for (fixture, expected) in cases {
@@ -281,13 +288,96 @@ fn semantic_errors_fail() {
 }
 
 #[test]
-fn if_without_else_fails() {
-    let output = cic("parse", "missing_else.ci");
+fn for_without_assignment_fails() {
+    let output = cic("parse", "for_without_assignment.ci");
     assert!(!output.status.success());
     assert_eq!(
         stderr(&output),
-        "parsing error at 38: expected keyword `else` but found keyword `return`\n"
+        "parsing error at 21: expected an identifier but found integer: `1`\n"
     );
+}
+
+#[test]
+fn compiled_extensions_print_their_value() {
+    let cases = [
+        ("plus_eq", "var x = 40;\nmain { x += 2; return x; }", "42"),
+        ("minus_eq", "var x = 50;\nmain { x -= 4 + 4; return x; }", "42"),
+        ("star_eq_precedence", "var x = 6;\nmain { x *= 3 + 4; return x; }", "42"),
+        ("slash_eq", "var x = 84;\nmain { x /= 2; return x; }", "42"),
+        ("increment", "var x = 41;\nmain { x++; return x; }", "42"),
+        ("decrement", "var x = 43;\nmain { x--; return x; }", "42"),
+        (
+            "compound_local",
+            "fun f(x) { var y; y += x; y *= 2; return y; }\nmain { return f(21); }",
+            "42",
+        ),
+        ("less_equal", "main { return (3 <= 3) + (2 <= 3) * 10 + (4 <= 3) * 100; }", "11"),
+        (
+            "greater_equal",
+            "main { return (3 >= 3) + (4 >= 3) * 10 + (2 >= 3) * 100; }",
+            "11",
+        ),
+        ("negative_less_equal", "main { return -3 <= -3; }", "1"),
+        ("negation", "var x = 42;\nmain { return -x; }", "-42"),
+        ("negation_precedence", "main { return -2 * 3 - -4; }", "-2"),
+        ("double_negation", "main { return - -7; }", "7"),
+        ("and", "main { return (1 && 1) + (1 && 0) * 10 + (0 && 1) * 100; }", "1"),
+        ("or", "main { return (1 || 0) + (0 || 1) * 10 + (0 || 0) * 100; }", "11"),
+        ("and_truthiness", "main { return 2 && 1; }", "1"),
+        ("or_truthiness", "main { return 0 - 1 || 1; }", "1"),
+        ("not", "main { return !0 + !1 * 10 + !5 * 100; }", "1"),
+        ("logical_precedence", "main { return 0 && 1 || 1; }", "1"),
+        ("comparison_in_logic", "var x = 5;\nmain { return x > 1 && x < 10; }", "1"),
+        ("if_alone_taken", "var x = 0;\nmain { if 1 { x = 42; } return x; }", "42"),
+        ("if_alone_skipped", "var x = 42;\nmain { if 0 { x = 0; } return x; }", "42"),
+        (
+            "nested_ifs",
+            "var x = 0;\nmain { if 1 { if 0 { x = 1; } else { x = 2; } } return x; }",
+            "2",
+        ),
+        ("global_default", "var x;\nmain { return x; }", "0"),
+        ("local_default", "fun f() { var y; return y + 42; }\nmain { return f(); }", "42"),
+        (
+            "for_sum",
+            "var i;\nvar s;\nmain { for (i = 0; i < 10; i = i + 1) { s = s + i; } return s; }",
+            "45",
+        ),
+        (
+            "for_skipped",
+            "var i = 7;\nmain { for (i = 9; i < 3; i++) { i = 0; } return i; }",
+            "9",
+        ),
+        (
+            "for_nested",
+            "var i;\nvar j;\nvar s;\nmain { for (i = 0; i < 3; i++) { for (j = 0; j < 4; j++) { s++; } } return s; }",
+            "12",
+        ),
+        (
+            "for_in_function",
+            "fun fact(n) { var i; var r = 1; for (i = 2; i <= n; i++) { r *= i; } return r; }\nmain { return fact(10); }",
+            "3628800",
+        ),
+        (
+            "operands_evaluated_once",
+            "var c;\nfun f() { c++; return 1; }\nmain { if f() <= 5 && f() >= 0 { c *= 10; } return c; }",
+            "20",
+        ),
+    ];
+
+    for (name, program, expected) in cases {
+        assert_eq!(compile_and_run(name, program), format!("{expected}\n"), "{program}");
+    }
+}
+
+#[test]
+fn parse_prints_the_sugar() {
+    let output = cic("parse", "extensions.ci");
+    assert!(output.status.success(), "{}", stderr(&output));
+
+    let lines: Vec<_> = stdout(&output).into_iter().map(str::trim).collect();
+    for node in ["for", "_<=", "_+=", "__&&_", "__||_", "_-=", "_/="] {
+        assert!(lines.contains(&node), "{node:?} missing from {lines:#?}");
+    }
 }
 
 #[test]

@@ -1,0 +1,5 @@
+var x;
+main {
+  for (1; x < 3; x++) { }
+  return x;
+}
