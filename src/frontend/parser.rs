@@ -14,7 +14,7 @@ pub struct Program<'i> {
     pub main: Body<'i>,
 }
 
-/// `'var' <id> '=' <exp> ';'`
+/// `'var' <id> ('=' <exp>)? ';'`, a missing initialiser is `0`
 #[derive(Debug, PartialEq)]
 pub struct Var<'i> {
     pub name: Spanned<&'i str>,
@@ -36,6 +36,17 @@ pub struct Body<'i> {
     pub result: Expression<'i>,
 }
 
+/// `'for' '(' <init> ';' <exp> ';' <step> ')' '{' <cmd>* '}'`
+#[derive(Debug, PartialEq)]
+pub struct For<'i> {
+    /// an `Assign` or `Compound`, nothing else is parsed there
+    pub init: Command<'i>,
+    pub condition: Expression<'i>,
+    /// an `Assign` or `Compound`, nothing else is parsed there
+    pub step: Command<'i>,
+    pub body: Vec<Command<'i>>,
+}
+
 pub type Expression<'i> = Spanned<ExpressionKind<'i>>;
 pub type ParseError<'src> = Spanned<ParseErrorKind<'src>>;
 pub type Command<'i> = Spanned<CommandKind<'i>>;
@@ -50,15 +61,45 @@ pub enum Item<'i> {
 pub enum ExpressionKind<'i> {
     Variable(&'i str),
     Integer(i64),
-    Binary { left: Box<Expression<'i>>, operator: BinaryOperator, right: Box<Expression<'i>> },
-    Call { name: Spanned<&'i str>, args: Vec<Expression<'i>> },
+    Binary {
+        left: Box<Expression<'i>>,
+        operator: BinaryOperator,
+        right: Box<Expression<'i>>,
+    },
+    Call {
+        name: Spanned<&'i str>,
+        args: Vec<Expression<'i>>,
+    },
+    /// sugar, removed by [desugaring](crate::desugar)
+    Unary {
+        operator: UnaryOperator,
+        operand: Box<Expression<'i>>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
 pub enum CommandKind<'i> {
-    Assign { name: Spanned<&'i str>, value: Expression<'i> },
-    If { condition: Expression<'i>, then: Vec<Command<'i>>, otherwise: Vec<Command<'i>> },
-    While { condition: Expression<'i>, body: Vec<Command<'i>> },
+    Assign {
+        name: Spanned<&'i str>,
+        value: Expression<'i>,
+    },
+    /// sugar for `name op= value`, `name++` and `name--`, removed by [desugaring](crate::desugar)
+    Compound {
+        name: Spanned<&'i str>,
+        operator: BinaryOperator,
+        value: Expression<'i>,
+    },
+    If {
+        condition: Expression<'i>,
+        then: Vec<Command<'i>>,
+        otherwise: Vec<Command<'i>>,
+    },
+    While {
+        condition: Expression<'i>,
+        body: Vec<Command<'i>>,
+    },
+    /// sugar, removed by [desugaring](crate::desugar)
+    For(Box<For<'i>>),
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -70,6 +111,17 @@ pub enum BinaryOperator {
     Lt,
     Gt,
     Eq,
+    /// sugar, like the rest below, removed by [desugaring](crate::desugar)
+    Le,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum UnaryOperator {
+    Neg,
+    Not,
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -78,12 +130,14 @@ pub enum ParseErrorKind<'src> {
     Lex(LexErrorKind<'src>),
     #[error("expected {expected} but found {found}")]
     Expected { found: TokenKind<'src>, expected: TokenKind<'src> },
-    #[error("expected a number, identifier or '(' but found {found}")]
+    #[error("expected a number, identifier, '(', '-' or '!' but found {found}")]
     ExpectedExpression { found: TokenKind<'src> },
-    #[error("expected `if`, `while` or an identifier but found {found}")]
+    #[error("expected `if`, `while`, `for` or an identifier but found {found}")]
     ExpectedCommand { found: TokenKind<'src> },
     #[error("expected an identifier but found {found}")]
     ExpectedIdentifier { found: TokenKind<'src> },
+    #[error("expected `=`, `+=`, `-=`, `*=`, `/=`, `++` or `--` but found {found}")]
+    ExpectedAssignment { found: TokenKind<'src> },
 }
 
 pub trait Parsable<'src>: Sized {
@@ -167,14 +221,40 @@ impl<'src> Parser<'src> {
         Ok(left)
     }
 
-    /// `<ident> '=' <exp> ';'`
-    fn binding(&mut self) -> Result<(Spanned<&'src str>, Expression<'src>), ParseError<'src>> {
+    /// `<id> ('=' | '+=' | '-=' | '*=' | '/=') <exp>` or `<id> ('++' | '--')`, without the `;`
+    fn assignment(&mut self) -> Result<Command<'src>, ParseError<'src>> {
         let name = self.expect_ident()?;
-        self.expect_punct(Punct::Eq)?;
-        let exp = self.parse_node()?;
-        self.expect_punct(Punct::Semicolon)?;
+        let token = self.peek();
+        let one = || Spanned::new(ExpressionKind::Integer(1), token.span);
 
-        Ok((name, exp))
+        let (operator, value) = match token.kind {
+            TokenKind::Punct(Punct::Eq) => {
+                self.advance()?;
+                (None, self.parse_node()?)
+            },
+            TokenKind::Punct(Punct::PlusPlus) => {
+                self.advance()?;
+                (Some(BinaryOperator::Add), one())
+            },
+            TokenKind::Punct(Punct::MinusMinus) => {
+                self.advance()?;
+                (Some(BinaryOperator::Sub), one())
+            },
+            found => match BinaryOperator::from_compound(found) {
+                Some(operator) => {
+                    self.advance()?;
+                    (Some(operator), self.parse_node()?)
+                },
+                None => return Err(self.error(ParseErrorKind::ExpectedAssignment { found })),
+            },
+        };
+
+        let span = name.span.merge(value.span);
+        let kind = match operator {
+            None => CommandKind::Assign { name, value },
+            Some(operator) => CommandKind::Compound { name, operator, value },
+        };
+        Ok(Spanned::new(kind, span))
     }
 
     fn expect_ident(&mut self) -> Result<Spanned<&'src str>, ParseError<'src>> {
@@ -256,6 +336,18 @@ impl<'src> Parser<'src> {
                 let name = Spanned::new(ident, token.span);
                 Ok(Spanned::new(ExpressionKind::Call { name, args }, token.span.merge(close)))
             },
+            TokenKind::Punct(punct @ (Punct::Minus | Punct::Bang)) => {
+                self.advance()?;
+                let operator = match punct {
+                    Punct::Minus => UnaryOperator::Neg,
+                    _ => UnaryOperator::Not,
+                };
+                let operand = self.primary()?;
+                let span = token.span.merge(operand.span);
+                let kind = ExpressionKind::Unary { operator, operand: Box::new(operand) };
+
+                Ok(Spanned::new(kind, span))
+            },
             TokenKind::Punct(Punct::OpenParen) => {
                 self.advance()?;
                 let inner = self.parse_node::<Expression>()?;
@@ -302,7 +394,19 @@ impl<'src> Parsable<'src> for Expression<'src> {
 impl<'src> Parsable<'src> for Var<'src> {
     fn parse(parser: &mut Parser<'src>) -> Result<Self, ParseError<'src>> {
         parser.expect_keyword(Keyword::Var)?;
-        let (name, value) = parser.binding()?;
+        let name = parser.expect_ident()?;
+
+        let value = match parser.peek().kind {
+            TokenKind::Punct(Punct::Semicolon) => {
+                Spanned::new(ExpressionKind::Integer(0), name.span)
+            },
+            _ => {
+                parser.expect_punct(Punct::Eq)?;
+                parser.parse_node()?
+            },
+        };
+        parser.expect_punct(Punct::Semicolon)?;
+
         Ok(Self { name, value })
     }
 }
@@ -332,18 +436,20 @@ impl<'src> Parsable<'src> for Command<'src> {
 
         match token.kind {
             TokenKind::Ident(_) => {
-                let (name, value) = parser.binding()?;
-                let span = name.span.merge(value.span);
-
-                Ok(Self::new(CommandKind::Assign { name, value }, span))
+                let assignment = parser.assignment()?;
+                parser.expect_punct(Punct::Semicolon)?;
+                Ok(assignment)
             },
             TokenKind::Keyword(Keyword::If) => {
                 parser.advance()?;
                 let condition = parser.parse_node()?;
-                let (then, _) = parser.block()?;
+                let (then, mut close) = parser.block()?;
 
-                parser.expect_keyword(Keyword::Else)?;
-                let (otherwise, close) = parser.block()?;
+                let mut otherwise = Vec::new();
+                if parser.peek().kind == TokenKind::Keyword(Keyword::Else) {
+                    parser.advance()?;
+                    (otherwise, close) = parser.block()?;
+                }
 
                 let cmd = CommandKind::If { condition, then, otherwise };
                 Ok(Self::new(cmd, token.span.merge(close)))
@@ -354,6 +460,20 @@ impl<'src> Parsable<'src> for Command<'src> {
                 let (body, close) = parser.block()?;
 
                 let cmd = CommandKind::While { condition, body };
+                Ok(Self::new(cmd, token.span.merge(close)))
+            },
+            TokenKind::Keyword(Keyword::For) => {
+                parser.advance()?;
+                parser.expect_punct(Punct::OpenParen)?;
+                let init = parser.assignment()?;
+                parser.expect_punct(Punct::Semicolon)?;
+                let condition = parser.parse_node()?;
+                parser.expect_punct(Punct::Semicolon)?;
+                let step = parser.assignment()?;
+                parser.expect_punct(Punct::CloseParen)?;
+                let (body, close) = parser.block()?;
+
+                let cmd = CommandKind::For(Box::new(For { init, condition, step, body }));
                 Ok(Self::new(cmd, token.span.merge(close)))
             },
             found => Err(parser.error(ParseErrorKind::ExpectedCommand { found })),
@@ -373,15 +493,32 @@ impl BinaryOperator {
             TokenKind::Punct(Punct::Lt) => Some(Self::Lt),
             TokenKind::Punct(Punct::Gt) => Some(Self::Gt),
             TokenKind::Punct(Punct::EqEq) => Some(Self::Eq),
+            TokenKind::Punct(Punct::LtEq) => Some(Self::Le),
+            TokenKind::Punct(Punct::GtEq) => Some(Self::Ge),
+            TokenKind::Punct(Punct::AndAnd) => Some(Self::And),
+            TokenKind::Punct(Punct::OrOr) => Some(Self::Or),
+            _ => None,
+        }
+    }
+
+    /// the arithmetic operator behind `+=`, `-=`, `*=` and `/=`
+    const fn from_compound(kind: TokenKind<'_>) -> Option<Self> {
+        match kind {
+            TokenKind::Punct(Punct::PlusEq) => Some(Self::Add),
+            TokenKind::Punct(Punct::MinusEq) => Some(Self::Sub),
+            TokenKind::Punct(Punct::StarEq) => Some(Self::Mul),
+            TokenKind::Punct(Punct::SlashEq) => Some(Self::Div),
             _ => None,
         }
     }
 
     const fn precedence(self) -> u8 {
         match self {
-            Self::Lt | Self::Gt | Self::Eq => 1,
-            Self::Add | Self::Sub => 2,
-            Self::Mul | Self::Div => 3,
+            Self::Or => 1,
+            Self::And => 2,
+            Self::Lt | Self::Gt | Self::Eq | Self::Le | Self::Ge => 3,
+            Self::Add | Self::Sub => 4,
+            Self::Mul | Self::Div => 5,
         }
     }
 
@@ -394,6 +531,19 @@ impl BinaryOperator {
             BinaryOperator::Sub => "-",
             BinaryOperator::Mul => "*",
             BinaryOperator::Div => "/",
+            BinaryOperator::Le => "<=",
+            BinaryOperator::Ge => ">=",
+            BinaryOperator::And => "&&",
+            BinaryOperator::Or => "||",
+        }
+    }
+}
+
+impl UnaryOperator {
+    pub const fn as_str(&self) -> &str {
+        match self {
+            UnaryOperator::Neg => "-",
+            UnaryOperator::Not => "!",
         }
     }
 }
@@ -570,6 +720,67 @@ mod tests {
         let error = parse("fun f(x,) { return x; }\nmain { return 0; }").unwrap_err();
         let expected = ParseErrorKind::ExpectedIdentifier { found: Punct::CloseParen.into() };
         assert_eq!(error.kind, expected);
+    }
+
+    #[test]
+    fn logical_operators_bind_looser_than_comparisons() {
+        let program = parse("main { return a < b || c && d == e; }").unwrap();
+        let ExpressionKind::Binary { left, operator: BinaryOperator::Or, right } =
+            &program.main.result.kind
+        else {
+            panic!("expected `||` at the root");
+        };
+        assert!(matches!(left.kind, ExpressionKind::Binary { operator: BinaryOperator::Lt, .. }));
+        assert!(matches!(
+            right.kind,
+            ExpressionKind::Binary { operator: BinaryOperator::And, .. }
+        ));
+    }
+
+    #[test]
+    fn unary_binds_tighter_than_binary() {
+        let program = parse("main { return -a * !b; }").unwrap();
+        let ExpressionKind::Binary { left, operator: BinaryOperator::Mul, right } =
+            &program.main.result.kind
+        else {
+            panic!("expected `*` at the root");
+        };
+        assert!(matches!(left.kind, ExpressionKind::Unary { operator: UnaryOperator::Neg, .. }));
+        assert!(matches!(right.kind, ExpressionKind::Unary { operator: UnaryOperator::Not, .. }));
+    }
+
+    #[test]
+    fn for_is_parsed() {
+        let program = parse("main { for (i = 0; i < 3; i++) { s *= 2; } return s; }").unwrap();
+        let [Command { kind: CommandKind::For(for_), .. }] = program.main.commands.as_slice()
+        else {
+            panic!("expected a single `for`");
+        };
+
+        assert!(matches!(for_.init.kind, CommandKind::Assign { .. }));
+        assert!(matches!(
+            for_.step.kind,
+            CommandKind::Compound {
+                operator: BinaryOperator::Add,
+                value: Spanned { kind: ExpressionKind::Integer(1), .. },
+                ..
+            }
+        ));
+        assert!(matches!(
+            for_.body.as_slice(),
+            [Command {
+                kind: CommandKind::Compound { operator: BinaryOperator::Mul, .. },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn statement_needs_an_assignment_operator() {
+        let error = parse("main { x 1; return x; }").unwrap_err();
+        let expected = ParseErrorKind::ExpectedAssignment { found: TokenKind::Integer(1) };
+        assert_eq!(error.kind, expected);
+        assert_eq!(error.span, Span::new(9, 10));
     }
 
     #[test]

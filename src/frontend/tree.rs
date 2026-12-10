@@ -47,6 +47,9 @@ impl Block {
             ExpressionKind::Call { name, args } => {
                 Self::call(&format!("{}()", name.kind), args.iter().map(Self::of).collect())
             },
+            ExpressionKind::Unary { operator, operand } => {
+                Self::call(operator.as_str(), vec![Self::of(operand)])
+            },
         }
     }
 
@@ -165,6 +168,10 @@ impl Block {
 fn command_rows(command: &Command) -> Vec<String> {
     match &command.kind {
         CommandKind::Assign { name, value } => Block::binding(name.kind, value).rows,
+        CommandKind::Compound { name, operator, value } => {
+            let operator = format!("{}=", operator.as_str());
+            Block::join(&operator, Block::leaf(name.kind.to_string()), Block::of(value)).rows
+        },
         CommandKind::If { condition, then, otherwise } => {
             let mut rows = Block::of(condition).rows;
             rows.extend(section("then", commands_rows(then)));
@@ -175,6 +182,13 @@ fn command_rows(command: &Command) -> Vec<String> {
             let mut rows = Block::of(condition).rows;
             rows.extend(section("do", commands_rows(body)));
             section("while", rows)
+        },
+        CommandKind::For(for_) => {
+            let mut rows = command_rows(&for_.init);
+            rows.extend(Block::of(&for_.condition).rows);
+            rows.extend(command_rows(&for_.step));
+            rows.extend(section("do", commands_rows(&for_.body)));
+            section("for", rows)
         },
     }
 }

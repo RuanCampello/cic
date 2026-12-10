@@ -180,6 +180,7 @@ impl<'t, 'src> Checker<'t, 'src> {
                 self.check(left)?;
                 self.check(right)
             },
+            ExpressionKind::Unary { operand, .. } => self.check(operand),
             ExpressionKind::Call { name, args } => {
                 let expected = match self.symbols.get(name.kind) {
                     Some(Symbol::Function(frame)) => frame.arity(),
@@ -215,23 +216,31 @@ impl<'t, 'src> Checker<'t, 'src> {
     }
 
     fn commands(&self, commands: &[Command<'src>]) -> Result<(), SemanticError<'src>> {
-        Ok(for command in commands {
-            match &command.kind {
-                CommandKind::Assign { name, value } => {
-                    self.variable(*name)?;
-                    self.check(value)?;
-                },
-                CommandKind::If { condition, then, otherwise } => {
-                    self.check(condition)?;
-                    self.commands(then)?;
-                    self.commands(otherwise)?;
-                },
-                CommandKind::While { condition, body } => {
-                    self.check(condition)?;
-                    self.commands(body)?;
-                },
-            }
-        })
+        commands.iter().try_for_each(|command| self.command(command))
+    }
+
+    fn command(&self, command: &Command<'src>) -> Result<(), SemanticError<'src>> {
+        match &command.kind {
+            CommandKind::Assign { name, value } | CommandKind::Compound { name, value, .. } => {
+                self.variable(*name)?;
+                self.check(value)
+            },
+            CommandKind::If { condition, then, otherwise } => {
+                self.check(condition)?;
+                self.commands(then)?;
+                self.commands(otherwise)
+            },
+            CommandKind::While { condition, body } => {
+                self.check(condition)?;
+                self.commands(body)
+            },
+            CommandKind::For(for_) => {
+                self.command(&for_.init)?;
+                self.check(&for_.condition)?;
+                self.commands(&for_.body)?;
+                self.command(&for_.step)
+            },
+        }
     }
 
     /// locals and parameters shadow globals of the same name
