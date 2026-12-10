@@ -52,6 +52,17 @@ pub enum Punct {
     Gt,         // >
     Lt,         // <
     EqEq,       // ==
+    LtEq,       // <=
+    GtEq,       // >=
+    PlusEq,     // +=
+    MinusEq,    // -=
+    StarEq,     // *=
+    SlashEq,    // /=
+    PlusPlus,   // ++
+    MinusMinus, // --
+    AndAnd,     // &&
+    OrOr,       // ||
+    Bang,       // !
     Semicolon,  // ;
     Comma,      // ,
     OpenParen,  // (
@@ -65,6 +76,7 @@ pub enum Keyword {
     If,
     Else,
     While,
+    For,
     Return,
     Fun,
     Var,
@@ -97,23 +109,35 @@ impl<'src> Lexer<'src> {
             return Ok(Spanned::new(TokenKind::Eof, Span::new(start, start)));
         };
 
-        let punct = match c {
-            '0'..='9' => return self.number(start),
-            'a'..='z' | 'A'..='Z' => return Ok(self.ident(start)),
-            '=' if self.src[start + 1..].starts_with('=') => Punct::EqEq,
-            '=' => Punct::Eq,
-            '>' => Punct::Gt,
-            '<' => Punct::Lt,
-            ';' => Punct::Semicolon,
-            ',' => Punct::Comma,
-            '+' => Punct::Plus,
-            '-' => Punct::Minus,
-            '*' => Punct::Star,
-            '/' => Punct::Slash,
-            '(' => Punct::OpenParen,
-            ')' => Punct::CloseParen,
-            '{' => Punct::OpenBrace,
-            '}' => Punct::CloseBrace,
+        let next = self.src.as_bytes().get(start + 1).copied();
+        let punct = match (c, next) {
+            ('0'..='9', _) => return self.number(start),
+            ('a'..='z' | 'A'..='Z', _) => return Ok(self.ident(start)),
+            ('=', Some(b'=')) => Punct::EqEq,
+            ('=', _) => Punct::Eq,
+            ('>', Some(b'=')) => Punct::GtEq,
+            ('>', _) => Punct::Gt,
+            ('<', Some(b'=')) => Punct::LtEq,
+            ('<', _) => Punct::Lt,
+            ('+', Some(b'=')) => Punct::PlusEq,
+            ('+', Some(b'+')) => Punct::PlusPlus,
+            ('+', _) => Punct::Plus,
+            ('-', Some(b'=')) => Punct::MinusEq,
+            ('-', Some(b'-')) => Punct::MinusMinus,
+            ('-', _) => Punct::Minus,
+            ('*', Some(b'=')) => Punct::StarEq,
+            ('*', _) => Punct::Star,
+            ('/', Some(b'=')) => Punct::SlashEq,
+            ('/', _) => Punct::Slash,
+            ('&', Some(b'&')) => Punct::AndAnd,
+            ('|', Some(b'|')) => Punct::OrOr,
+            ('!', _) => Punct::Bang,
+            (';', _) => Punct::Semicolon,
+            (',', _) => Punct::Comma,
+            ('(', _) => Punct::OpenParen,
+            (')', _) => Punct::CloseParen,
+            ('{', _) => Punct::OpenBrace,
+            ('}', _) => Punct::CloseBrace,
             _ => {
                 let span = Span::new(start, start + c.len_utf8());
                 return Err(Spanned::new(LexErrorKind::UnexpectedChar(c), span));
@@ -199,6 +223,7 @@ impl Keyword {
             Self::If => "if",
             Self::Else => "else",
             Self::While => "while",
+            Self::For => "for",
             Self::Return => "return",
             Self::Fun => "fun",
             Self::Var => "var",
@@ -212,6 +237,17 @@ impl Punct {
         match self {
             Punct::Eq => "=",
             Punct::EqEq => "==",
+            Punct::LtEq => "<=",
+            Punct::GtEq => ">=",
+            Punct::PlusEq => "+=",
+            Punct::MinusEq => "-=",
+            Punct::StarEq => "*=",
+            Punct::SlashEq => "/=",
+            Punct::PlusPlus => "++",
+            Punct::MinusMinus => "--",
+            Punct::AndAnd => "&&",
+            Punct::OrOr => "||",
+            Punct::Bang => "!",
             Punct::Lt => "<",
             Punct::Gt => ">",
             Punct::Semicolon => ";",
@@ -236,6 +272,7 @@ impl FromStr for Keyword {
             "if" => Self::If,
             "else" => Self::Else,
             "while" => Self::While,
+            "for" => Self::For,
             "return" => Self::Return,
             "fun" => Self::Fun,
             "var" => Self::Var,
@@ -397,6 +434,36 @@ mod tests {
         ];
 
         assert_eq!(tokens.iter().map(|token| token.kind).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn sugar_tokens_are_tokenised() {
+        let tokens = tokenise("for <= >= += -= *= /= ++ -- && || ! - < =").unwrap();
+        let expected: [TokenKind; 15] = [
+            Keyword::For.into(),
+            Punct::LtEq.into(),
+            Punct::GtEq.into(),
+            Punct::PlusEq.into(),
+            Punct::MinusEq.into(),
+            Punct::StarEq.into(),
+            Punct::SlashEq.into(),
+            Punct::PlusPlus.into(),
+            Punct::MinusMinus.into(),
+            Punct::AndAnd.into(),
+            Punct::OrOr.into(),
+            Punct::Bang.into(),
+            Punct::Minus.into(),
+            Punct::Lt.into(),
+            Punct::Eq.into(),
+        ];
+
+        assert_eq!(tokens.iter().map(|token| token.kind).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn lone_ampersand_is_rejected() {
+        let error = tokenise("a & b").unwrap_err();
+        assert_eq!(error.kind, LexErrorKind::UnexpectedChar('&'));
     }
 
     #[test]
