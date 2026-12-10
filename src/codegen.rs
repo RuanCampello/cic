@@ -36,6 +36,7 @@ macro_rules! inst {
 }
 
 /// generates assembly string from a given [program](Program) that passed the semantic analysis
+/// and was [desugared](crate::desugar)
 pub fn generate(program: &Program<'_>, symbols: &SymbolTable<'_>) -> String {
     for marker in [VARIABLES_MARKER, CODE_MARKER, FUNCTIONS_MARKER] {
         assert!(TEMPLATE.contains(marker), "modelo.s must contain the marker {marker:?}");
@@ -133,7 +134,16 @@ impl<'t, 'src> Generator<'t, 'src> {
                         inst!(self.out, "cqo");
                         inst!(self.out, "idiv %rbx")
                     },
+                    BinaryOperator::Le
+                    | BinaryOperator::Ge
+                    | BinaryOperator::And
+                    | BinaryOperator::Or => {
+                        unreachable!("desugaring rewrites `{}`", operator.as_str())
+                    },
                 }
+            },
+            ExpressionKind::Unary { operator, .. } => {
+                unreachable!("desugaring rewrites unary `{}`", operator.as_str())
             },
         }
     }
@@ -167,6 +177,9 @@ impl<'t, 'src> Generator<'t, 'src> {
                     self.commands(body);
                     inst!(self.out, "jmp Linicio{id}");
                     writeln!(self.out, "Lfim{id}:").unwrap();
+                },
+                CommandKind::Compound { .. } | CommandKind::For(_) => {
+                    unreachable!("desugaring rewrites compound assignments and `for`")
                 },
             }
         }

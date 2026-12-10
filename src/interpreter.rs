@@ -26,7 +26,8 @@ pub enum EvalErrorKind {
 pub type EvalError = Spanned<EvalErrorKind>;
 pub type Environment<'src> = HashMap<&'src str, i64>;
 
-/// evaluates operands and arguments right to left, the same order as the generated code
+/// evaluates a [desugared](crate::desugar) program, operands and arguments right to left,
+/// the same order as the generated code
 pub fn evaluate<'src>(program: &Program<'src>) -> Result<i64, EvalError> {
     let mut interpreter = Interpreter { functions: HashMap::new(), globals: Environment::new() };
     let mut locals = Environment::new();
@@ -83,6 +84,9 @@ impl<'p, 'src> Interpreter<'p, 'src> {
                         self.exec(body, locals)?;
                     }
                 },
+                CommandKind::Compound { .. } | CommandKind::For(_) => {
+                    unreachable!("desugaring rewrites compound assignments and `for`")
+                },
             }
         })
     }
@@ -129,9 +133,18 @@ impl<'p, 'src> Interpreter<'p, 'src> {
                         return Err(Spanned::new(EvalErrorKind::DivisionByZero, right.span));
                     },
                     BinaryOperator::Div => lhs.checked_div(rhs),
+                    BinaryOperator::Le
+                    | BinaryOperator::Ge
+                    | BinaryOperator::And
+                    | BinaryOperator::Or => {
+                        unreachable!("desugaring rewrites `{}`", operator.as_str())
+                    },
                 };
 
                 result.ok_or(Spanned::new(EvalErrorKind::Overflow, expr.span))
+            },
+            ExpressionKind::Unary { operator, .. } => {
+                unreachable!("desugaring rewrites unary `{}`", operator.as_str())
             },
         }
     }
@@ -150,8 +163,9 @@ mod tests {
     use crate::semantic::analyse;
 
     fn run(src: &str) -> Result<i64, EvalError> {
-        let program = parse(src).unwrap();
+        let mut program = parse(src).unwrap();
         let _ = analyse(&program).unwrap();
+        crate::desugar::rewrite(&mut program);
         evaluate(&program)
     }
 

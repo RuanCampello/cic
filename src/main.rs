@@ -1,5 +1,5 @@
 use cic::{
-    self, codegen,
+    self, codegen, desugar,
     frontend::{
         lexer::{self, LexError, Spanned},
         parser::{self, ParseError, ParseErrorKind},
@@ -58,14 +58,16 @@ impl Command {
     fn run<'src>(&self, src: &'src str) -> Result<String, Error<'src>> {
         match self {
             Self::Build { .. } | Self::Run { .. } => {
-                let program = parser::parse(src)?;
+                let mut program = parser::parse(src)?;
                 let symbols = semantic::analyse(&program)?;
+                desugar::rewrite(&mut program);
                 Ok(codegen::generate(&program, &symbols))
             },
             Self::Parse { .. } => Ok(parser::parse(src)?.tree().to_string()),
             Self::Eval { .. } => {
-                let program = parser::parse(src)?;
+                let mut program = parser::parse(src)?;
                 semantic::analyse(&program)?;
+                desugar::rewrite(&mut program);
                 Ok(format!("{}\n", interpreter::evaluate(&program)?))
             },
             Self::Lex { .. } => {
