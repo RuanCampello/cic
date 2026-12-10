@@ -10,7 +10,7 @@ This is meant to be run only on x86-64 especially with Linux idiosyncrasies and 
 
 Group: Ruan Campello - 20240101758 (solo)
 
-LLM usage: I used an LLM to implement the syntax tree printing (`src/frontend/tree.rs`), to validate the generated assembly, and for help with the assembly generation of comparisons and commands (`if`/`while`) in `src/codegen.rs`. Everything else was written by me.
+LLM usage: I used an LLM to implement the syntax tree printing (`src/frontend/tree.rs`), to validate the generated assembly, and for help with the assembly generation of comparisons and commands (`if`/`while`) in `src/codegen.rs`. For Atividade 10, an LLM (Claude) wrote the extensions (lexer, parser, `src/desugar.rs`) and their tests following my previous codebase infra and design guidelines, and I reviewed them. Everything else was written by me.
 
 ---
 
@@ -21,15 +21,18 @@ The compiler implements the Fun language with the syntax from the specification:
 <decl>     ::= <vardecl> | <fundecl>
 <fundecl>  ::= 'fun' <id> '(' <arglist>? ')' '{' <vardecl>* <cmd>* 'return' <exp> ';' '}'
 <arglist>  ::= <id> | <id> ',' <arglist>
-<vardecl>  ::= 'var' <id> '=' <exp> ';'
-<cmd>      ::= <if> | <while> | <atrib>
-<if>       ::= 'if' <exp> '{' <cmd>* '}' 'else' '{' <cmd>* '}'
+<vardecl>  ::= 'var' <id> ('=' <exp>)? ';'
+<cmd>      ::= <if> | <while> | <for> | <atrib> ';'
+<if>       ::= 'if' <exp> '{' <cmd>* '}' ('else' '{' <cmd>* '}')?
 <while>    ::= 'while' <exp> '{' <cmd>* '}'
-<atrib>    ::= <id> '=' <exp> ';'
-<exp>      ::= <exp_a> (('<' | '>' | '==') <exp_a>)*
+<for>      ::= 'for' '(' <atrib> ';' <exp> ';' <atrib> ')' '{' <cmd>* '}'
+<atrib>    ::= <id> ('=' | '+=' | '-=' | '*=' | '/=') <exp> | <id> ('++' | '--')
+<exp>      ::= <exp_and> ('||' <exp_and>)*
+<exp_and>  ::= <exp_c> ('&&' <exp_c>)*
+<exp_c>    ::= <exp_a> (('<' | '>' | '==' | '<=' | '>=') <exp_a>)*
 <exp_a>    ::= <exp_m> (('+' | '-') <exp_m>)*
 <exp_m>    ::= <prim> (('*' | '/') <prim>)*
-<prim>     ::= <num> | <id> | '(' <exp> ')' | <fun>
+<prim>     ::= <num> | <id> | '(' <exp> ')' | <fun> | ('-' | '!') <prim>
 <fun>      ::= <id> '(' <params>? ')'
 <params>   ::= <exp> | <exp> ',' <params>
 ```
@@ -60,6 +63,30 @@ Declarations are checked in order, so a function can call itself and earlier fun
 not functions declared after it (no mutual recursion). Locals and parameters hide globals of
 the same name. All semantic errors are reported before any code is generated.
 
+All eight extensions of Atividade 10 are implemented as syntactic transformations in
+`src/desugar.rs`. The pass runs after semantic analysis and rewrites the tree in place.
+
+| sugar | becomes |
+| --- | --- |
+| `x op= E` (`+= -= *= /=`) | `x = x op E` |
+| `x++`, `x--` | `x = x + 1`, `x = x - 1` |
+| `-A` | `0 - A` |
+| `!A` | `A == 0` |
+| `A <= B`, `A >= B` | `(A > B) == 0`, `(A < B) == 0` |
+| `A && B` | `(A == 0) + (B == 0) == 0` |
+| `A \|\| B` | `(A == 0) + (B == 0) < 2` |
+| `if E { C }` | `if E { C } else { }` |
+| `var x;` | `var x = 0;` |
+| `for (I; E; P) { C }` | `I; while E { C P; }` |
+
+Some transformations differ from the ones suggested in the specification. Functions can
+change globals, so repeating `A` and `B` in `(A < B) + (A == B)` would run their calls
+twice, and the forms above evaluate each operand once. The suggested `&&`, `||` and `!`
+only work for operands that are 0 or 1 (`2 && 1` would give 0 and `!5` would give -4),
+so the forms above compare each operand with 0 first. Logical operators don't
+short-circuit. `||` binds looser than `&&`, which binds looser than comparisons, and `-`
+and `!` bind tighter than any binary operator.
+
 Small differences from the specification:
 
 - function labels are prefixed with `fun_` (and globals with `var_`), so names like `sair`
@@ -83,10 +110,14 @@ use the programs in `tests/fixtures/`. The programs `minimal`, `delta`, `sum`,
 `remainder`, `gcd`, `ok`, `fib` (recursion), `abs` (a function calling another one) and
 `calls` (functions with and without parameters or locals, changing a global) are run with
 both `eval` and `run`, checking the printed value. The other fixtures check the errors: a
-lexical error, a syntax error, an `if` without `else`, undeclared variables, a call to an
-undeclared function, a wrong number of arguments, calling a variable and using a local
+lexical error, syntax errors (one is a `for` that does not start with an assignment),
+undeclared variables (also through `+=`), a call to an undeclared function, a wrong number of arguments, calling a variable and using a local
 outside its function. Several smaller programs (comparisons, `if`, `while`, calls,
 shadowing, parameter order, factorial) are also compiled, assembled, linked and run.
+
+The extensions are tested at three levels. Unit tests in `src/desugar.rs` check that each
+sugared program is rewritten into the same tree as its hand-written Fun version. The
+fixtures `extensions` and `if_without_else` run with `eval` and `run`.
 
 To build the binary (of the compiler itself), run: 
 
