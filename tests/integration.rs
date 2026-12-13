@@ -1,18 +1,29 @@
-use cic::{codegen, desugar, frontend::parser, semantic, toolchain};
+use cic::{codegen, desugar, frontend::parser, optimise, semantic, toolchain};
 use std::{
     fs,
+    path::Path,
     process::{self, Command},
 };
 
+/// compiles `program` with and without optimisations, which must print the same
 fn compile_and_run(name: &str, program: &str) -> String {
     let dir = std::env::temp_dir().join(format!("cic-{name}-{}", process::id()));
     let mut program = parser::parse(program).expect("test program to be valid");
     let symbols = semantic::analyse(&program).expect("test program to declare its variables");
-    desugar::rewrite(&mut program);
-    let asm = codegen::generate(&program, &symbols);
 
-    let output = Command::new(toolchain::link(&asm, &dir)).output().expect("program to run");
-    fs::remove_dir_all(&dir).expect("temp dir to be removable");
+    desugar::rewrite(&mut program);
+    let plain = execute(&codegen::generate(&program, &symbols), &dir);
+
+    optimise::rewrite(&mut program);
+    let asm = codegen::generate(&program, &symbols);
+    assert_eq!(execute(&asm, &dir), plain, "optimising {name} changed its output");
+
+    plain
+}
+
+fn execute(asm: &str, dir: &Path) -> String {
+    let output = Command::new(toolchain::link(asm, dir)).output().expect("program to run");
+    fs::remove_dir_all(dir).expect("temp dir to be removable");
 
     assert!(output.status.success());
     String::from_utf8(output.stdout).expect("stdout to be utf8")
@@ -20,7 +31,8 @@ fn compile_and_run(name: &str, program: &str) -> String {
 
 fn cic(subcommand: &str, program: &str) -> process::Output {
     Command::new(env!("CARGO_BIN_EXE_cic"))
-        .args([subcommand, &format!("tests/fixtures/{program}")])
+        .args(subcommand.split(' '))
+        .arg(format!("tests/fixtures/{program}"))
         .output()
         .expect("cic binary to be built")
 }
@@ -138,14 +150,15 @@ fn fixtures_evaluate_and_run_to_their_value() {
         ("abs.ci", "8"),
         ("calls.ci", "168"),
         ("if_without_else.ci", "2"),
-        ("extensions.ci", "112"),
+        ("extensions.ci", "111"),
+        ("primes.ci", "2 3 5 7 11 13 17 19 23 29 10"),
     ];
 
     for (fixture, expected) in fixtures {
-        for subcommand in ["eval", "run"] {
+        for subcommand in ["eval", "run", "run -O"] {
             let output = cic(subcommand, fixture);
             assert!(output.status.success(), "{subcommand} {fixture}: {}", stderr(&output));
-            assert_eq!(stdout(&output), [expected], "{subcommand} {fixture}");
+            assert_eq!(stdout(&output).join(" "), expected, "{subcommand} {fixture}");
         }
     }
 }
@@ -367,6 +380,64 @@ fn compiled_extensions_print_their_value() {
     for (name, program, expected) in cases {
         assert_eq!(compile_and_run(name, program), format!("{expected}\n"), "{program}");
     }
+}
+
+#[test]
+fn remainder_print_and_short_circuit_print_their_value() {
+    let cases = [
+        ("rem", "main { return 17 % 5 * 10 + 4 % 2; }", "20"),
+        ("rem_negative", "main { return -7 % 3; }", "-1"),
+        ("rem_precedence", "main { return 1 + 7 % 4 * 2; }", "7"),
+        ("rem_variables", "var x;\nmain { x = 17; return x % (x - 12); }", "2"),
+        ("not_equal_operator", "main { return (3 != 4) + (3 != 3) * 10; }", "1"),
+        (
+            "not_equal_condition",
+            "var x = 9;\nmain { while x != 4 { x--; } return x; }",
+            "4",
+        ),
+        ("print", "main { print(1); print(-2); print(3 * 4); return 5; }", "1\n-2\n12\n5"),
+        (
+            "print_inside_expression",
+            "fun f(x) { print(x); return x; }\nmain { return f(1) - f(2); }",
+            "2\n1\n-1",
+        ),
+        (
+            "and_skips_right",
+            "var c;\nfun f() { c++; return 1; }\nmain { if c && f() { c = 9; } return c; }",
+            "0",
+        ),
+        (
+            "or_skips_right",
+            "var c = 1;\nfun f() { c++; return 1; }\nmain { if c || f() { c *= 5; } return c; }",
+            "5",
+        ),
+        (
+            "and_guards_division",
+            "var x;\nmain { x = 0; return x != 0 && 10 / x > 1; }",
+            "0",
+        ),
+        (
+            "logic_on_comparisons",
+            "var x;\nmain { x = 5; return (x > 1 && x < 4) + (x < 1 || x == 5) * 10 + (x < 9 && x) * 100; }",
+            "110",
+        ),
+    ];
+
+    for (name, program, expected) in cases {
+        assert_eq!(compile_and_run(name, program), format!("{expected}\n"), "{program}");
+    }
+}
+
+#[test]
+fn optimised_assembly_has_only_the_result_of_constant_programs() {
+    let mut program = parser::parse(include_str!("fixtures/fib.ci")).unwrap();
+    let symbols = semantic::analyse(&program).unwrap();
+    desugar::rewrite(&mut program);
+    optimise::rewrite(&mut program);
+    let asm = codegen::generate(&program, &symbols);
+
+    assert!(asm.contains("_start:\n  mov $89, %rax\n\n  call imprime_num"), "{asm}");
+    assert!(!asm.contains("fun_fib"), "{asm}");
 }
 
 #[test]

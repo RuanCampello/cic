@@ -1,0 +1,20 @@
+var n;
+var found;
+
+fun prime(x) {
+  var d = 2;
+  while d * d <= x && x % d != 0 {
+    d++;
+  }
+  return x > 1 && d * d > x;
+}
+
+main {
+  for (n = 0; n < 30; n++) {
+    if prime(n) {
+      print(n);
+      found++;
+    }
+  }
+  return found;
+}
