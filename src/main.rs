@@ -5,6 +5,7 @@ use cic::{
         parser::{self, ParseError, ParseErrorKind},
     },
     interpreter::{self, EvalError},
+    optimise,
     semantic::{self, SemanticError},
     toolchain,
 };
@@ -25,9 +26,17 @@ enum Command {
         path: PathBuf,
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Optimises the syntax tree before generating code
+        #[arg(short = 'O', long)]
+        optimise: bool,
     },
     /// Compiles a ci file and runs it natively
-    Run { path: PathBuf },
+    Run {
+        path: PathBuf,
+        /// Optimises the syntax tree before generating code
+        #[arg(short = 'O', long)]
+        optimise: bool,
+    },
     /// Parses and print the syntax tree for a ci file
     Parse { path: PathBuf },
     /// Evaluate and print a ci program
@@ -50,17 +59,20 @@ impl Command {
             Self::Build { path, .. }
             | Self::Parse { path }
             | Self::Eval { path }
-            | Self::Run { path }
+            | Self::Run { path, .. }
             | Self::Lex { path } => path,
         }
     }
 
     fn run<'src>(&self, src: &'src str) -> Result<String, Error<'src>> {
         match self {
-            Self::Build { .. } | Self::Run { .. } => {
+            Self::Build { optimise, .. } | Self::Run { optimise, .. } => {
                 let mut program = parser::parse(src)?;
                 let symbols = semantic::analyse(&program)?;
                 desugar::rewrite(&mut program);
+                if *optimise {
+                    optimise::rewrite(&mut program);
+                }
                 Ok(codegen::generate(&program, &symbols))
             },
             Self::Parse { .. } => Ok(parser::parse(src)?.tree().to_string()),
@@ -92,7 +104,7 @@ fn main() {
     });
 
     match command {
-        Command::Build { path, output } => {
+        Command::Build { path, output, .. } => {
             let dest = output.clone().unwrap_or_else(|| path.with_extension("s"));
             if let Err(error) = fs::write(&dest, result) {
                 eprintln!("couldn't write {}: {error}", dest.display());
