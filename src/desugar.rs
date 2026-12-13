@@ -10,7 +10,7 @@ use crate::frontend::{
 };
 use std::mem;
 
-/// rewrites every `Unary`, `Compound`, `For`, `<=`, `>=`, `&&` and `||` of `program`
+/// rewrites every `Unary`, `Compound`, `For`, `<=` and `>=` of `program`
 pub fn rewrite(program: &mut Program<'_>) {
     for item in &mut program.items {
         match item {
@@ -44,7 +44,7 @@ fn commands(commands: &mut Vec<Command<'_>>) {
 /// a `for` becomes a `while` and hands back its initialiser, which goes right before it
 fn command<'i>(command: &mut Command<'i>) -> Option<Command<'i>> {
     match &mut command.kind {
-        CommandKind::Assign { value, .. } => expression(value),
+        CommandKind::Assign { value, .. } | CommandKind::Print(value) => expression(value),
         CommandKind::Compound { name, operator, value } => {
             expression(value);
             let name = *name;
@@ -106,21 +106,8 @@ fn expression(expr: &mut Expression<'_>) {
         Unary { operator: U::Not, operand } => is_zero(operand),
         Binary { left, operator: B::Le, right } => is_zero(node(binary(left, B::Gt, right), span)),
         Binary { left, operator: B::Ge, right } => is_zero(node(binary(left, B::Lt, right), span)),
-        Binary { left, operator: B::And, right } => is_zero(node(falsities(left, right), span)),
-        Binary { left, operator: B::Or, right } => {
-            binary(node(falsities(left, right), span), B::Lt, integer(2, span))
-        },
         core => core,
     };
-}
-
-/// `(left == 0) + (right == 0)`, how many of the operands are false
-fn falsities<'i>(left: Box<Expression<'i>>, right: Box<Expression<'i>>) -> ExpressionKind<'i> {
-    let (left_span, right_span) = (left.span, right.span);
-    let left = node(is_zero(left), left_span);
-    let right = node(is_zero(right), right_span);
-
-    binary(left, BinaryOperator::Add, right)
 }
 
 /// `operand == 0`, which is `1` exactly when `operand` is false
@@ -195,9 +182,7 @@ mod tests {
             ("!x", "x == 0"),
             ("x <= y + 1", "(x > y + 1) == 0"),
             ("x >= y", "(x < y) == 0"),
-            ("x && y", "(x == 0) + (y == 0) == 0"),
-            ("x || y", "(x == 0) + (y == 0) < 2"),
-            ("x || y && !x", "(x == 0) + (((y == 0) + ((x == 0) == 0) == 0) == 0) < 2"),
+            ("x || y && !x", "x || y && x == 0"),
         ];
         for (sugared, core) in cases {
             assert_rewrites(

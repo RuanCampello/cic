@@ -117,29 +117,53 @@ impl<'t, 'src> Generator<'t, 'src> {
                     inst!(self.out, "add ${}, %rsp", 8 * args.len());
                 }
             },
+            ExpressionKind::Binary {
+                left,
+                operator: operator @ (BinaryOperator::And | BinaryOperator::Or),
+                right,
+            } => {
+                let id = self.label();
+                // the left operand decides alone when it is false in `&&` or true in `||`
+                let jump = match *operator {
+                    BinaryOperator::Add => "jz",
+                    _ => "jnz",
+                };
+
+                self.expression(left);
+                inst!(self.out, "cmp $0, %rax");
+                inst!(self.out, "{jump} Lcurto{id}");
+                self.expression(right);
+                writeln!(self.out, "Lcurto{id}:").unwrap();
+                inst!(self.out, "mov $0, %rbx");
+                compare(&mut self.out, "setnz");
+            },
             ExpressionKind::Binary { left, operator, right } => {
+                use BinaryOperator::*;
+
                 self.expression(right);
                 inst!(self.out, "push %rax");
                 self.expression(left);
                 inst!(self.out, "pop %rbx");
 
                 match operator {
-                    BinaryOperator::Add => inst!(self.out, "add %rbx, %rax"),
-                    BinaryOperator::Sub => inst!(self.out, "sub %rbx, %rax"),
-                    BinaryOperator::Mul => inst!(self.out, "imul %rbx, %rax"),
-                    BinaryOperator::Eq => compare(&mut self.out, "setz"),
-                    BinaryOperator::Gt => compare(&mut self.out, "setg"),
-                    BinaryOperator::Lt => compare(&mut self.out, "setl"),
-                    BinaryOperator::Div => {
+                    Add => inst!(self.out, "add %rbx, %rax"),
+                    Sub => inst!(self.out, "sub %rbx, %rax"),
+                    Mul => inst!(self.out, "imul %rbx, %rax"),
+                    Eq => compare(&mut self.out, "setz"),
+                    Ne => compare(&mut self.out, "setnz"),
+                    Gt => compare(&mut self.out, "setg"),
+                    Lt => compare(&mut self.out, "setl"),
+                    Div => {
                         inst!(self.out, "cqo");
                         inst!(self.out, "idiv %rbx")
                     },
-                    BinaryOperator::Le
-                    | BinaryOperator::Ge
-                    | BinaryOperator::And
-                    | BinaryOperator::Or => {
-                        unreachable!("desugaring rewrites `{}`", operator.as_str())
+                    Rem => {
+                        inst!(self.out, "cqo");
+                        inst!(self.out, "idiv %rbx");
+                        inst!(self.out, "mov %rdx, %rax")
                     },
+                    And | Or => unreachable!("short-circuit operators are matched above"),
+                    Le | Ge => unreachable!("desugaring rewrites `{}`", operator.as_str()),
                 }
             },
             ExpressionKind::Unary { operator, .. } => {
@@ -177,6 +201,10 @@ impl<'t, 'src> Generator<'t, 'src> {
                     self.commands(body);
                     inst!(self.out, "jmp Linicio{id}");
                     writeln!(self.out, "Lfim{id}:").unwrap();
+                },
+                CommandKind::Print(value) => {
+                    self.expression(value);
+                    inst!(self.out, "call imprime_num");
                 },
                 CommandKind::Compound { .. } | CommandKind::For(_) => {
                     unreachable!("desugaring rewrites compound assignments and `for`")
