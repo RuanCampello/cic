@@ -183,6 +183,7 @@ fn command_rows(command: &Command) -> Vec<String> {
             rows.extend(section("do", commands_rows(body)));
             section("while", rows)
         },
+        CommandKind::Print(value) => section("print", Block::of(value).rows),
         CommandKind::For(for_) => {
             let mut rows = command_rows(&for_.init);
             rows.extend(Block::of(&for_.condition).rows);

@@ -234,6 +234,7 @@ impl<'t, 'src> Checker<'t, 'src> {
                 self.check(condition)?;
                 self.commands(body)
             },
+            CommandKind::Print(value) => self.check(value),
             CommandKind::For(for_) => {
                 self.command(&for_.init)?;
                 self.check(&for_.condition)?;

@@ -98,6 +98,8 @@ pub enum CommandKind<'i> {
         condition: Expression<'i>,
         body: Vec<Command<'i>>,
     },
+    /// `'print' '(' <exp> ')' ';'`
+    Print(Expression<'i>),
     /// sugar, removed by [desugaring](crate::desugar)
     For(Box<For<'i>>),
 }
@@ -108,14 +110,18 @@ pub enum BinaryOperator {
     Sub,
     Mul,
     Div,
+    Rem,
     Lt,
     Gt,
     Eq,
-    /// sugar, like the rest below, removed by [desugaring](crate::desugar)
+    Ne,
+    /// evaluates the right operand only when the left one is true
+    And,
+    /// evaluates the right operand only when the left one is false
+    Or,
+    /// sugar, like the one below, removed by [desugaring](crate::desugar)
     Le,
     Ge,
-    And,
-    Or,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -132,7 +138,7 @@ pub enum ParseErrorKind<'src> {
     Expected { found: TokenKind<'src>, expected: TokenKind<'src> },
     #[error("expected a number, identifier, '(', '-' or '!' but found {found}")]
     ExpectedExpression { found: TokenKind<'src> },
-    #[error("expected `if`, `while`, `for` or an identifier but found {found}")]
+    #[error("expected `if`, `while`, `for`, `print` or an identifier but found {found}")]
     ExpectedCommand { found: TokenKind<'src> },
     #[error("expected an identifier but found {found}")]
     ExpectedIdentifier { found: TokenKind<'src> },
@@ -462,6 +468,15 @@ impl<'src> Parsable<'src> for Command<'src> {
                 let cmd = CommandKind::While { condition, body };
                 Ok(Self::new(cmd, token.span.merge(close)))
             },
+            TokenKind::Keyword(Keyword::Print) => {
+                parser.advance()?;
+                parser.expect_punct(Punct::OpenParen)?;
+                let value = parser.parse_node()?;
+                parser.expect_punct(Punct::CloseParen)?;
+                let close = parser.expect_punct(Punct::Semicolon)?;
+
+                Ok(Self::new(CommandKind::Print(value), token.span.merge(close)))
+            },
             TokenKind::Keyword(Keyword::For) => {
                 parser.advance()?;
                 parser.expect_punct(Punct::OpenParen)?;
@@ -490,9 +505,11 @@ impl BinaryOperator {
             TokenKind::Punct(Punct::Minus) => Some(Self::Sub),
             TokenKind::Punct(Punct::Star) => Some(Self::Mul),
             TokenKind::Punct(Punct::Slash) => Some(Self::Div),
+            TokenKind::Punct(Punct::Percent) => Some(Self::Rem),
             TokenKind::Punct(Punct::Lt) => Some(Self::Lt),
             TokenKind::Punct(Punct::Gt) => Some(Self::Gt),
             TokenKind::Punct(Punct::EqEq) => Some(Self::Eq),
+            TokenKind::Punct(Punct::BangEq) => Some(Self::Ne),
             TokenKind::Punct(Punct::LtEq) => Some(Self::Le),
             TokenKind::Punct(Punct::GtEq) => Some(Self::Ge),
             TokenKind::Punct(Punct::AndAnd) => Some(Self::And),
@@ -516,21 +533,23 @@ impl BinaryOperator {
         match self {
             Self::Or => 1,
             Self::And => 2,
-            Self::Lt | Self::Gt | Self::Eq | Self::Le | Self::Ge => 3,
+            Self::Lt | Self::Gt | Self::Eq | Self::Ne | Self::Le | Self::Ge => 3,
             Self::Add | Self::Sub => 4,
-            Self::Mul | Self::Div => 5,
+            Self::Mul | Self::Div | Self::Rem => 5,
         }
     }
 
     pub const fn as_str(&self) -> &str {
         match self {
             BinaryOperator::Eq => "==",
+            BinaryOperator::Ne => "!=",
             BinaryOperator::Lt => "<",
             BinaryOperator::Gt => ">",
             BinaryOperator::Add => "+",
             BinaryOperator::Sub => "-",
             BinaryOperator::Mul => "*",
             BinaryOperator::Div => "/",
+            BinaryOperator::Rem => "%",
             BinaryOperator::Le => "<=",
             BinaryOperator::Ge => ">=",
             BinaryOperator::And => "&&",
