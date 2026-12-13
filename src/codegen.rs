@@ -125,7 +125,7 @@ impl<'t, 'src> Generator<'t, 'src> {
                 let id = self.label();
                 // the left operand decides alone when it is false in `&&` or true in `||`
                 let jump = match *operator {
-                    BinaryOperator::Add => "jz",
+                    BinaryOperator::And => "jz",
                     _ => "jnz",
                 };
 
