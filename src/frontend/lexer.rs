@@ -48,10 +48,12 @@ pub enum Punct {
     Minus,      // -
     Star,       // *
     Slash,      // /
+    Percent,    // %
     Eq,         // =
     Gt,         // >
     Lt,         // <
     EqEq,       // ==
+    BangEq,     // !=
     LtEq,       // <=
     GtEq,       // >=
     PlusEq,     // +=
@@ -78,6 +80,7 @@ pub enum Keyword {
     While,
     For,
     Return,
+    Print,
     Fun,
     Var,
     Main,
@@ -129,8 +132,10 @@ impl<'src> Lexer<'src> {
             ('*', _) => Punct::Star,
             ('/', Some(b'=')) => Punct::SlashEq,
             ('/', _) => Punct::Slash,
+            ('%', _) => Punct::Percent,
             ('&', Some(b'&')) => Punct::AndAnd,
             ('|', Some(b'|')) => Punct::OrOr,
+            ('!', Some(b'=')) => Punct::BangEq,
             ('!', _) => Punct::Bang,
             (';', _) => Punct::Semicolon,
             (',', _) => Punct::Comma,
@@ -225,6 +230,7 @@ impl Keyword {
             Self::While => "while",
             Self::For => "for",
             Self::Return => "return",
+            Self::Print => "print",
             Self::Fun => "fun",
             Self::Var => "var",
             Self::Main => "main",
@@ -237,6 +243,7 @@ impl Punct {
         match self {
             Punct::Eq => "=",
             Punct::EqEq => "==",
+            Punct::BangEq => "!=",
             Punct::LtEq => "<=",
             Punct::GtEq => ">=",
             Punct::PlusEq => "+=",
@@ -256,6 +263,7 @@ impl Punct {
             Punct::Minus => "-",
             Punct::Star => "*",
             Punct::Slash => "/",
+            Punct::Percent => "%",
             Punct::OpenParen => "(",
             Punct::CloseParen => ")",
             Punct::OpenBrace => "{",
@@ -274,6 +282,7 @@ impl FromStr for Keyword {
             "while" => Self::While,
             "for" => Self::For,
             "return" => Self::Return,
+            "print" => Self::Print,
             "fun" => Self::Fun,
             "var" => Self::Var,
             "main" => Self::Main,
@@ -454,6 +463,20 @@ mod tests {
             Punct::Bang.into(),
             Punct::Minus.into(),
             Punct::Lt.into(),
+            Punct::Eq.into(),
+        ];
+
+        assert_eq!(tokens.iter().map(|token| token.kind).collect::<Vec<_>>(), expected);
+    }
+
+    #[test]
+    fn print_remainder_and_not_equal_are_tokenised() {
+        let tokens = tokenise("print % != ! =").unwrap();
+        let expected: [TokenKind; 5] = [
+            Keyword::Print.into(),
+            Punct::Percent.into(),
+            Punct::BangEq.into(),
+            Punct::Bang.into(),
             Punct::Eq.into(),
         ];
 
