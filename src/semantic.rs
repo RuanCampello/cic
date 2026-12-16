@@ -246,10 +246,12 @@ impl<'t, 'src> Checker<'t, 'src> {
 
     /// locals and parameters shadow globals of the same name
     fn variable(&self, name: Spanned<&'src str>) -> Result<(), SemanticError<'src>> {
+        // is inside the scope frame?
         if self.scope.is_some_and(|scope| scope.offset(name.kind).is_some()) {
             return Ok(());
         }
 
+        // is it a global?
         match self.symbols.get(name.kind) {
             Some(Symbol::Global) => Ok(()),
             Some(Symbol::Function(_)) => {

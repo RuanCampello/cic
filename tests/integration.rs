@@ -152,6 +152,7 @@ fn fixtures_evaluate_and_run_to_their_value() {
         ("if_without_else.ci", "2"),
         ("extensions.ci", "111"),
         ("primes.ci", "2 3 5 7 11 13 17 19 23 29 10"),
+        ("constant_folding.ci", "14"),
     ];
 
     for (fixture, expected) in fixtures {
@@ -426,6 +427,20 @@ fn remainder_print_and_short_circuit_print_their_value() {
     for (name, program, expected) in cases {
         assert_eq!(compile_and_run(name, program), format!("{expected}\n"), "{program}");
     }
+}
+
+#[test]
+fn constant_folding_replaces_the_operations_with_their_result() {
+    let mut program = parser::parse(include_str!("fixtures/constant_folding.ci")).unwrap();
+    let symbols = semantic::analyse(&program).unwrap();
+    desugar::rewrite(&mut program);
+
+    let plain = codegen::generate(&program, &symbols);
+    assert!(plain.contains("imul") && plain.contains("add"), "{plain}");
+
+    optimise::rewrite(&mut program);
+    let folded = codegen::generate(&program, &symbols);
+    assert!(folded.contains("_start:\n  mov $14, %rax\n\n  call imprime_num"), "{folded}");
 }
 
 #[test]
